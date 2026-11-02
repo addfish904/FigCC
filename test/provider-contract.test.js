@@ -303,3 +303,21 @@ test('the Windows bridge is supervised from node, not a batch file', async () =>
   // own executables as well as the full path of one of its entry points.
   assert.ok(service.includes("@('wscript.exe','cscript.exe','cmd.exe','node.exe') -contains $_.Name"));
 });
+
+test('the bridge supervisor cannot die silently, and is itself supervised', async () => {
+  const [supervisor, service] = await Promise.all([
+    readFile(path.join(root, 'scripts', 'bridge-supervisor.js'), 'utf8'),
+    readFile(path.join(root, 'scripts', 'bridge-service.js'), 'utf8'),
+  ]);
+  // The supervisor once exited with code 1 and took the bridge with it. Its
+  // output went to a hidden console, so there was no trace of why, and Task
+  // Scheduler treats any exit as completion, so nothing restarted it.
+  assert.ok(supervisor.includes("SUPERVISOR_LOG = path.join(DATA_DIR, 'bridge-supervisor.log')"));
+  assert.ok(supervisor.includes("process.on('uncaughtException'"));
+  assert.match(supervisor, /catch \(error\) \{\s*log\(`could not start bridge/);
+  // wscript has no console, so console control events cannot reach it; it
+  // restarts the supervisor until uninstall raises the stop flag.
+  assert.ok(service.includes("'Do',"));
+  assert.ok(service.includes("'  exitCode = shell.Run(command, 0, True)',"));
+  assert.ok(service.includes("'  If fso.FileExists(stopFlag) Then Exit Do',"));
+});

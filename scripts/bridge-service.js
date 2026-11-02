@@ -130,6 +130,7 @@ const TASK_XML_PATH = path.join(DATA_DIR, 'bridge-task.xml');
 // Left behind by installs from before the supervisor moved into node.
 const LEGACY_LAUNCHER_CMD_PATH = path.join(DATA_DIR, 'bridge-launcher.cmd');
 const SUPERVISOR_ENTRY = path.join(ROOT, 'scripts', 'bridge-supervisor.js');
+const SUPERVISOR_LOG_PATH = path.join(DATA_DIR, 'bridge-supervisor.log');
 const LAUNCHER_VBS_PATH = path.join(DATA_DIR, 'bridge-launcher.vbs');
 // Lets uninstall break the supervision loop before it can restart the bridge.
 const STOP_FLAG_PATH = path.join(DATA_DIR, 'bridge-stop');
@@ -150,21 +151,40 @@ function powershell(script) {
 
 // KeepAlive comes from scripts/bridge-supervisor.js, not from Task Scheduler:
 // RestartOnFailure only covers a task that fails to *start*, and a task whose
-// process exits counts as completed, so it would never resurrect a crashed
-// bridge. The supervisor also restarts after a 5s delay, matching
-// LaunchAgent's ThrottleInterval, and writes the same append-only logs.
+// process exits counts as completed -- even with a non-zero code -- so it
+// would never resurrect a crashed bridge. The supervisor restarts the bridge
+// after a 5s delay, matching LaunchAgent's ThrottleInterval, and writes the
+// same append-only logs.
 //
 // It used to be a batch-file loop. That froze for good the first time a
 // console control event reached it -- cmd answers Ctrl+C/Ctrl+Break by asking
 // "Terminate batch job (Y/N)?" on a window nobody can see -- leaving the
 // bridge dead with nothing to restart it.
 //
-// wscript starts the supervisor with window style 0 so no console flashes on
-// login, and waits on it so the task's lifetime matches the supervisor's.
+// wscript is the outer guard: it restarts the supervisor itself if that ever
+// exits, and records the exit code in bridge-supervisor.log. wscript is a GUI
+// program with no console, so console control events cannot reach it -- the
+// failure that froze the batch loop. It runs with window style 0 so nothing
+// flashes on login, and the task's lifetime stays tied to it.
 function launcherVbs() {
+  const vbs = (value) => String(value).replace(/"/g, '""');
   return [
     'Set shell = CreateObject("WScript.Shell")',
-    `WScript.Quit shell.Run("""${process.execPath}"" ""${SUPERVISOR_ENTRY}""", 0, True)`,
+    'Set fso = CreateObject("Scripting.FileSystemObject")',
+    `stopFlag = "${vbs(STOP_FLAG_PATH)}"`,
+    `logPath = "${vbs(SUPERVISOR_LOG_PATH)}"`,
+    `command = """${vbs(process.execPath)}"" ""${vbs(SUPERVISOR_ENTRY)}"""`,
+    'Do',
+    '  exitCode = shell.Run(command, 0, True)',
+    '  If fso.FileExists(stopFlag) Then Exit Do',
+    '  On Error Resume Next',
+    '  Set logFile = fso.OpenTextFile(logPath, 8, True)',
+    '  logFile.WriteLine Now & " [wscript] supervisor exited with code " & exitCode & ", restarting"',
+    '  logFile.Close',
+    '  On Error GoTo 0',
+    '  WScript.Sleep 5000',
+    '  If fso.FileExists(stopFlag) Then Exit Do',
+    'Loop',
     '',
   ].join('\r\n');
 }
