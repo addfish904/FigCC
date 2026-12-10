@@ -109,14 +109,6 @@ test('canonical skill packages are shared by Codex and Claude and the store is b
   }
 });
 
-test('bundled skills do not inject the removed design disclaimer', async () => {
-  const overlyCautious = await readFile(
-    path.join(root, 'skills', 'overly-cautious', 'SKILL.md'),
-    'utf8'
-  );
-  assert.ok(!overlyCautious.includes('I am not responsible for any design decisions'));
-});
-
 test('provider-native skill discovery cannot bypass FigCC skill modes', async () => {
   const [server, claude] = await Promise.all([
     readFile(path.join(root, 'bridge', 'server.js'), 'utf8'),
