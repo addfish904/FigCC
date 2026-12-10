@@ -16,6 +16,7 @@ import {
   resolvePermissionProfile,
 } from './permission-profiles.js';
 import { WorkspaceStore } from './workspace-store.js';
+import { retryPreflight } from './preflight-retry.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const DATA_DIR = path.join(ROOT, '.figcodex-data');
@@ -378,6 +379,21 @@ function claudeCatalog() {
   };
 }
 
+function readyMessage() {
+  return {
+    type: 'bridge.ready',
+    bridgeVersion: BRIDGE_VERSION,
+    providers: { codex: codexCatalog(), claude: claudeCatalog() },
+    cliVersion: codexInfo?.version || '',
+    codexBin: codexInfo?.binary || '',
+    auth: loginStatus?.message || 'Logged in',
+    models,
+    permissionProfiles,
+    appServerReady: Boolean(codex?.started),
+    workspace: workspaceStore.publicState(),
+  };
+}
+
 async function ensureProviders() {
   await Promise.allSettled([ensureCodex(), ensureClaude()]);
   if (!codex?.started && !claudeProvider) {
@@ -668,18 +684,7 @@ async function handleMessage(socket, message, token) {
     }
     socket.figcodexAuthenticated = true;
     await ensureProviders();
-    send(socket, {
-      type: 'bridge.ready',
-      bridgeVersion: BRIDGE_VERSION,
-      providers: { codex: codexCatalog(), claude: claudeCatalog() },
-      cliVersion: codexInfo?.version || '',
-      codexBin: codexInfo?.binary || '',
-      auth: loginStatus?.message || 'Logged in',
-      models,
-      permissionProfiles,
-      appServerReady: Boolean(codex?.started),
-      workspace: workspaceStore.publicState(),
-    });
+    send(socket, readyMessage());
     await broadcastSkills(socket);
     return;
   }
@@ -805,6 +810,25 @@ await Promise.allSettled([
   ensureCodex().catch((error) => console.error(`Codex preflight failed: ${publicError(error)}`)),
   ensureClaude().catch((error) => console.error(`Claude preflight failed: ${publicError(error)}`)),
 ]);
+// Tell connected panels when a provider that failed at startup comes up, so
+// nobody has to reconnect to see it.
+const preflightRetryHandlers = {
+  onReady: ({ name, attempt }) => {
+    console.log(`${name} became available on background retry ${attempt}.`);
+    for (const socket of sockets) {
+      if (socket.figcodexAuthenticated) send(socket, readyMessage());
+    }
+  },
+  onGiveUp: ({ name, attempts, error }) => {
+    console.error(`${name} still unavailable after ${attempts} background retries: ${publicError(error)}`);
+  },
+};
+if (!codex?.started) {
+  retryPreflight({ name: 'Codex', ensure: ensureCodex, isReady: () => Boolean(codex?.started), ...preflightRetryHandlers });
+}
+if (!claudeProvider) {
+  retryPreflight({ name: 'Claude', ensure: ensureClaude, isReady: () => Boolean(claudeProvider), ...preflightRetryHandlers });
+}
 
 function handleHttpRequest(request, response) {
   if (request.method === 'GET' && request.url === '/health') {
